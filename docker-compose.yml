@@ -1,0 +1,180 @@
+services:
+  app1:
+    # image:
+    build: .
+    hostname: app1
+    restart: always
+    env_file: # Load environment variables from a file (avoid hardcoding secrets)
+      - ./config/.env
+    environment:
+      - SERVER_PORT=8080
+      - CPU_PROFILE=/app/prof/cpu-1.prof
+      - MEM_PROFILE=/app/prof/mem-1.prof
+      - ENABLE_PROFILING=0
+      - ENABLE_PREFORK=0
+    volumes:
+      - ./prof:/app/prof # Persist profiling outputs on the host
+      - ./src/shared/media:/app/src/shared/media # Persist media files
+      - ./data/logs:/app/data/logs # Persist application logs
+    healthcheck: # Container self-check used by depends_on and monitoring
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s # Initial grace period before counting failures
+    depends_on: # Gate startup on dependency status (not a health guarantee beyond checks below)
+      redis:
+        condition: service_started
+      database:
+        condition: service_healthy
+    deploy: # Resource limits (effective in Swarm; informational in Compose)
+      resources:
+        limits:
+          cpus: '0.35'
+          memory: '0.3GB'
+    logging: # Log rotation to avoid unbounded disk growth
+      driver: "json-file"
+      options:
+        max-size: "5m"
+        max-file: "2"
+    network_mode: host # Use host networking (ports are bound directly on the host)
+
+  app2:
+    # image:
+    build: .
+    hostname: app2
+    restart: always
+    env_file: # Load environment variables from a file (avoid hardcoding secrets)
+      - ./config/.env
+    environment:
+      - SERVER_PORT=8081
+      - CPU_PROFILE=/app/prof/cpu-2.prof
+      - MEM_PROFILE=/app/prof/mem-2.prof
+      - ENABLE_PROFILING=0
+      - ENABLE_PREFORK=0
+    volumes:
+      - ./prof:/app/prof # Persist profiling outputs on the host
+      - ./src/shared/media:/app/src/shared/media # Persist media files
+      - ./data/logs:/app/data/logs # Persist application logs
+    healthcheck: # Container self-check used by depends_on and monitoring
+      test: ["CMD", "curl", "-f", "http://localhost:8081/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s # Initial grace period before counting failures
+    depends_on: # Gate startup on dependency status (not a health guarantee beyond checks below)
+      redis:
+        condition: service_started
+      database:
+        condition: service_healthy
+    deploy: # Resource limits (effective in Swarm; informational in Compose)
+      resources:
+        limits:
+          cpus: '0.35'
+          memory: '0.3GB'
+    logging: # Log rotation to avoid unbounded disk growth
+      driver: "json-file"
+      options:
+        max-size: "5m"
+        max-file: "2"
+    network_mode: host # Use host networking (ports are bound directly on the host)
+
+  nginx: # Load Balancer
+    image: nginx:1.25-alpine
+    container_name: nginx
+    hostname: nginx
+    restart: always
+    volumes:
+      - ./config/nginx.conf:/etc/nginx/nginx.conf:ro # Mount a read-only nginx config
+    tmpfs: # Writable runtime dirs on tmpfs for read-only rootfs
+      - /var/cache/nginx
+      - /var/run
+    command: ["nginx", "-g", "daemon off;"] # Keep nginx in foreground for container lifecycle
+    healthcheck: # Container self-check used by monitoring
+      test: ["CMD", "curl", "-f", "http://localhost:80/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s # Initial grace period before counting failures
+    depends_on: # Wait for healthy APIs before starting load balancer
+      app1:
+        condition: service_healthy
+      app2:
+        condition: service_healthy
+    deploy: # Resource limits (effective in Swarm; informational in Compose)
+      resources:
+        limits:
+          cpus: '0.1'
+          memory: '0.1GB'
+    logging: # Log rotation to avoid unbounded disk growth
+      driver: "json-file"
+      options:
+        max-size: "5m"
+        max-file: "2"
+    network_mode: host # Use host networking (ports are bound directly on the host)
+    read_only: true # Read-only root filesystem for hardening
+
+  redis: # Cache
+    image: redis:8.4-alpine
+    container_name: redis
+    hostname: redis
+    restart: always
+    volumes:
+      - ./config/redis.conf:/etc/redis/redis.conf # Custom Redis configuration
+    command: redis-server --save "" --appendonly no /etc/redis/redis.conf # Disable persistence for cache-only usage
+    healthcheck: # Container self-check used by monitoring
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    deploy: # Resource limits (effective in Swarm; informational in Compose)
+      resources:
+        limits:
+          cpus: '0.1'
+          memory: '0.1GB'
+    logging: # Log rotation to avoid unbounded disk growth
+      driver: "json-file"
+      options:
+        max-size: "5m"
+        max-file: "2"
+    network_mode: host # Use host networking (ports are bound directly on the host)
+
+  database: # Database
+    image: postgres:17-alpine
+    container_name: postgres
+    hostname: db
+    restart: always
+    environment: # Database settings pulled from environment
+      # Valores puxados do arquivo .env
+      POSTGRES_DB: ${DB_NAME:-meubanco}
+      POSTGRES_USER: ${DB_USER:-admin}
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+    volumes:
+      - ./config/postgresql.conf:/etc/postgresql/postgresql.conf # Mount custom PostgreSQL config
+      
+      # 2. Scripts de Inicialização (executam em ordem alfabética)
+      - ./scripts:/docker-entrypoint-initdb.d
+      
+      - postgres_data:/var/lib/postgresql/data # Persist database data on host volume
+    command: postgres -c config_file=/etc/postgresql/postgresql.conf # Force PostgreSQL to use the custom config file
+    healthcheck: # Container self-check used by monitoring
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-admin} -d ${DB_NAME:-meubanco}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s # Initial grace period before counting failures
+    deploy: # Resource limits (effective in Swarm; informational in Compose)
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: '0.5GB'
+    logging: # Log rotation to avoid unbounded disk growth
+      driver: "json-file"
+      options:
+        max-size: "5m"
+        max-file: "2"
+    network_mode: host # Use host networking (ports are bound directly on the host)
+
+
+volumes:
+  postgres_data:
